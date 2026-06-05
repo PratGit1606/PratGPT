@@ -7,7 +7,7 @@ from pratgpt.db import log_outreach, get_outreach_log, get_pending_outreach, get
 logger = logging.getLogger(__name__)
 
 MAX_TOKENS = 4096
-WEB_SEARCH_TOOL = {"type": "web_search_20250305", "name": "web_search", "max_uses": 10}
+WEB_SEARCH_TOOL = {"type": "web_search_20250305", "name": "web_search", "max_uses": 10, "cache_control": {"type": "ephemeral", "ttl": "1h"}}
 
 
 # --- Prompt templates ---
@@ -109,7 +109,7 @@ async def _call_research(system: str, user_msg: str) -> dict:
     response = await client.messages.create(
         model=RESEARCH_MODEL,
         max_tokens=MAX_TOKENS,
-        system=system,
+        system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
         tools=[WEB_SEARCH_TOOL],
         messages=[{"role": "user", "content": user_msg}],
     )
@@ -144,7 +144,7 @@ async def _call_revise(original: str, instruction: str, profile: str) -> dict:
     response = await client.messages.create(
         model=RESEARCH_MODEL,
         max_tokens=MAX_TOKENS,
-        system=system,
+        system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
         messages=[{"role": "user", "content": user_msg}],
     )
     text = _extract_text(response)

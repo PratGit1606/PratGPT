@@ -9,6 +9,7 @@ from pratgpt.db import (
     delete_phd_app,
     set_professor_contacted_by_university,
     set_professor_responded_by_university,
+    find_university_from_outreach,
 )
 
 logger = logging.getLogger(__name__)
@@ -108,15 +109,21 @@ class PHDTrackerMinion(BaseMinion):
         if event_type == "professor_emailed":
             university = payload.get("university", "")
             name = payload.get("name", "unknown")
+            if not university:
+                university = find_university_from_outreach(user_id, name)
             if university:
                 updated = set_professor_contacted_by_university(user_id, university)
                 if updated:
                     logger.info("PHDTracker: marked professor_contacted for %s", university)
+            else:
+                logger.warning("PHDTracker: professor_emailed but no university found for %s", name)
             return None
 
         if event_type == "professor_replied":
             university = payload.get("university", "")
             name = payload.get("name", "someone")
+            if not university:
+                university = find_university_from_outreach(user_id, name)
             if university:
                 set_professor_responded_by_university(user_id, university)
             return {"notifications": [f"Professor {name} replied to your outreach!"]}

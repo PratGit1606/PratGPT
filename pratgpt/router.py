@@ -26,7 +26,7 @@ async def classify_intent(text: str) -> dict:
     response = await client.messages.create(
         model=ROUTER_MODEL,
         max_tokens=256,
-        system=ROUTER_SYSTEM,
+        system=[{"type": "text", "text": ROUTER_SYSTEM, "cache_control": {"type": "ephemeral"}}],
         messages=[{"role": "user", "content": text}],
     )
 

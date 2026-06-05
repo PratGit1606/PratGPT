@@ -1,3 +1,4 @@
+import asyncio
 import re
 import logging
 from datetime import datetime, timedelta
@@ -21,6 +22,7 @@ from pratgpt.db import (
     update_user_onboarding,
     update_chat_id,
     update_outreach_status_by_name,
+    get_pending_outreach,
 )
 from pratgpt.profile import get_profile, set_profile, DEFAULT_PROFILE
 from pratgpt.router import classify_intent
@@ -29,6 +31,7 @@ from pratgpt.minions.outreach import OutreachMinion
 from pratgpt.minions.phd_tracker import PHDTrackerMinion
 from pratgpt.minions.content import ContentMinion
 from pratgpt.minions.budget import BudgetMinion
+from pratgpt.services import gmail as gmail_service
 
 logger = logging.getLogger(__name__)
 
@@ -170,13 +173,17 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "  /content [on|off|preview|now|posted]\n\n"
         "Budget:\n"
         "  /budget [week|month|alert]\n\n"
+        "Gmail:\n"
+        "  /gmailauth - authorize Gmail (one-time)\n"
+        "  /testemail <email> - send pending draft as test\n\n"
         "System:\n"
         "  /help - this message\n"
         "  /ping - health check\n"
         "  /setprofile - view/update profile\n"
         "  /cancel - cancel pending action\n\n"
         "After a draft, reply:\n"
-        '  "send" - approve\n'
+        '  "send" - approve and log\n'
+        '  "send <email>" - approve, send via Gmail, and log\n'
         '  "edit: <instructions>" - revise\n'
     )
 
@@ -234,6 +241,65 @@ async def cmd_fakereply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await chat.send_message(f"Simulated reply from {name}. Status updated to 'replied'.")
     for msg in notifications:
         await chat.send_message(msg)
+
+
+@authorized
+async def cmd_gmailauth(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    username = update.effective_user.username
+
+    if gmail_service.is_authorized():
+        await update.message.reply_text("Gmail is already authorized.")
+        return
+
+    done_event = gmail_service.start_auth_server()
+    auth_url = gmail_service.get_auth_url()
+
+    await update.message.reply_text(
+        f"Open this URL in your browser:\n\n{auth_url}\n\n"
+        "Waiting for authorization..."
+    )
+
+    loop = asyncio.get_event_loop()
+    await loop.run_in_executor(None, done_event.wait, 300)
+
+    if gmail_service.complete_auth():
+        await update.message.reply_text("Gmail authorized successfully.")
+    else:
+        await update.message.reply_text("Authorization failed or timed out. Try /gmailauth again.")
+
+
+@authorized
+async def cmd_testemail(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    username = update.effective_user.username
+    clear_if_expired(username)
+
+    if not context.args:
+        await update.message.reply_text("Usage: /testemail <email_address>")
+        return
+
+    to_addr = context.args[0]
+
+    if username not in pending or pending[username]["type"] != "approval":
+        await update.message.reply_text("No pending draft. Generate one first with /phd, /job, or /person.")
+        return
+
+    if not gmail_service.is_authorized():
+        await update.message.reply_text("Gmail not authorized. Run /gmailauth first.")
+        return
+
+    entry = pending[username]
+    payload = entry["payload"]
+    subject = payload.get("subject", "Test Draft")
+    draft = payload.get("draft", "")
+
+    status = await update.message.reply_text(f"Sending test email to {to_addr}...")
+
+    try:
+        await gmail_service.send_email(to_addr, f"[TEST] {subject}", draft)
+        await status.edit_text(f"Test email sent to {to_addr}. Draft still pending approval.")
+    except Exception as e:
+        logger.error("Test email failed: %s", e)
+        await status.edit_text(f"Test email failed: {e}")
 
 
 # --- Minion command dispatch ---
@@ -491,8 +557,30 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def _handle_approval(update, username, text, chat):
     entry = pending[username]
     minion = minions[entry["minion"]]
+    lower = text.lower().strip()
 
-    if text.lower() == "send":
+    if lower == "send" or lower.startswith("send "):
+        parts = text.strip().split(None, 1)
+        email_addr = parts[1] if len(parts) > 1 else ""
+
+        # Send via Gmail if email provided and authorized
+        gmail_msg = ""
+        if email_addr:
+            if not gmail_service.is_authorized():
+                await update.message.reply_text("Gmail not authorized. Run /gmailauth first, or just reply 'send' to log without emailing.")
+                return
+            payload = entry["payload"]
+            subject = payload.get("subject", "Outreach")
+            draft = payload.get("draft", "")
+            try:
+                await gmail_service.send_email(email_addr, subject, draft)
+                entry["payload"]["email_address"] = email_addr
+                gmail_msg = f" Email sent to {email_addr}."
+            except Exception as e:
+                logger.error("Gmail send failed: %s", e)
+                await update.message.reply_text(f"Gmail send failed: {e}")
+                return
+
         try:
             result = await minion.execute(entry["payload"], username)
         except Exception as e:
@@ -501,7 +589,10 @@ async def _handle_approval(update, username, text, chat):
             return
 
         del pending[username]
-        await update.message.reply_text(result.get("response", "Done."))
+        response = result.get("response", "Done.")
+        if gmail_msg:
+            response += gmail_msg
+        await update.message.reply_text(response)
 
         for event in result.get("events", []):
             event_bus.fire(username, entry["minion"], event["type"], event.get("payload", {}))
@@ -510,7 +601,7 @@ async def _handle_approval(update, username, text, chat):
             await chat.send_message(msg)
         return
 
-    if text.lower().startswith("edit:"):
+    if lower.startswith("edit:"):
         instruction = text[5:].strip()
         if not instruction:
             await update.message.reply_text('Provide instructions: "edit: make it shorter"')
@@ -538,13 +629,13 @@ async def _handle_approval(update, username, text, chat):
         await chat.send_message('Reply "send" to approve, "edit: <instructions>" to revise again.')
         return
 
-    if text.lower() == "cancel":
+    if lower == "cancel":
         del pending[username]
         await update.message.reply_text("Cancelled.")
         return
 
     await update.message.reply_text(
-        'Draft pending. Reply "send", "edit: <instructions>", or "cancel".'
+        'Draft pending. Reply "send", "send <email>", "edit: <instructions>", or "cancel".'
     )
 
 
@@ -603,6 +694,48 @@ async def _handle_onboarding(update, username, text):
         )
 
 
+async def _poll_inbox(context: ContextTypes.DEFAULT_TYPE):
+    if not gmail_service.is_authorized():
+        return
+
+    for username in PERMITTED_USERS:
+        rows = get_pending_outreach(username)
+        if not rows:
+            continue
+
+        sent_addrs = [r["email_address"] for r in rows if r.get("email_address")]
+        if not sent_addrs:
+            continue
+
+        try:
+            replies = await gmail_service.check_replies(sent_addrs)
+        except Exception as e:
+            logger.error("Inbox poll failed for %s: %s", username, e)
+            continue
+
+        for reply in replies:
+            from_addr = reply["from"]
+            name = ""
+            for r in rows:
+                if r.get("email_address") and r["email_address"] in from_addr:
+                    name = r["name"]
+                    break
+            if not name:
+                name = from_addr
+
+            updated = update_outreach_status_by_name(username, name, "replied")
+            if updated:
+                event_bus.fire(username, "outreach", "professor_replied", {"name": name})
+                notifications = await event_bus.process_pending(minions, username)
+
+                user = get_user(username)
+                chat_id = user.get("telegram_chat_id") if user else None
+                if chat_id:
+                    await context.bot.send_message(chat_id, f"Reply detected from {name}!")
+                    for msg in notifications:
+                        await context.bot.send_message(chat_id, msg)
+
+
 def _seed_default_user():
     if not get_user("PrathamHegde16"):
         create_user_full(
@@ -643,6 +776,8 @@ def main():
     app.add_handler(CommandHandler("cancel", cmd_cancel))
     app.add_handler(CommandHandler("setprofile", cmd_setprofile))
     app.add_handler(CommandHandler("fakereply", cmd_fakereply))
+    app.add_handler(CommandHandler("gmailauth", cmd_gmailauth))
+    app.add_handler(CommandHandler("testemail", cmd_testemail))
 
     # Minion commands
     for cmd in COMMAND_ROUTES:
@@ -653,6 +788,9 @@ def main():
 
     # Free text
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+
+    # Inbox polling (every 20 minutes)
+    app.job_queue.run_repeating(_poll_inbox, interval=1200, first=60)
 
     logger.info("PratGPT starting (polling mode)...")
     app.run_polling(allowed_updates=Update.ALL_TYPES)

@@ -7,3 +7,4 @@ __pycache__/
 venv/
 credentials/
 token.json
+gmail_token.json

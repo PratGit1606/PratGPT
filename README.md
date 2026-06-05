@@ -64,6 +64,16 @@ Every draft requires explicit approval before anything is sent. Reply `send` to 
 | `/update <uni> <field> [value]` | Update a field (e.g. `/update NTU sop_done`) |
 | `/appstatus` | Application status overview |
 
+### Gmail
+| Command | Description |
+|---------|-------------|
+| `/gmailauth` | One-time Gmail OAuth2 authorization |
+| `/testemail <email>` | Send pending draft to yourself as a test (no logging) |
+
+After a draft is generated, you can also reply `send <email>` to send via Gmail and log, or just `send` to log only.
+
+Inbox is polled every 20 minutes. When a reply is detected, the outreach status is updated and you get a Telegram notification.
+
 ### System
 | Command | Description |
 |---------|-------------|
@@ -97,6 +107,8 @@ cp .env.example .env
 | `TELEGRAM_BOT_TOKEN` | [@BotFather](https://t.me/BotFather) on Telegram |
 | `ANTHROPIC_API_KEY` | [console.anthropic.com/settings/keys](https://console.anthropic.com/settings/keys) |
 | `PERMITTED_USERS` | Comma-separated Telegram usernames (default: `PrathamHegde16`) |
+| `GMAIL_CLIENT_ID` | Google Cloud Console OAuth2 credentials |
+| `GMAIL_CLIENT_SECRET` | Google Cloud Console OAuth2 credentials |
 
 ### 2. Install Dependencies
 

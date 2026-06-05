@@ -273,8 +273,8 @@ def delete_phd_app(user_id, university):
 def set_professor_contacted_by_university(user_id, university):
     conn = get_connection()
     cursor = conn.execute(
-        "UPDATE phd_apps SET professor_contacted=1 WHERE user_id=? AND university LIKE ?",
-        (user_id, f"%{university}%"),
+        "UPDATE phd_apps SET professor_contacted=1 WHERE user_id=? AND (university LIKE ? OR ? LIKE '%' || university || '%')",
+        (user_id, f"%{university}%", university),
     )
     conn.commit()
     updated = cursor.rowcount > 0
@@ -285,13 +285,23 @@ def set_professor_contacted_by_university(user_id, university):
 def set_professor_responded_by_university(user_id, university):
     conn = get_connection()
     cursor = conn.execute(
-        "UPDATE phd_apps SET professor_responded=1 WHERE user_id=? AND university LIKE ?",
-        (user_id, f"%{university}%"),
+        "UPDATE phd_apps SET professor_responded=1 WHERE user_id=? AND (university LIKE ? OR ? LIKE '%' || university || '%')",
+        (user_id, f"%{university}%", university),
     )
     conn.commit()
     updated = cursor.rowcount > 0
     conn.close()
     return updated
+
+
+def find_university_from_outreach(user_id, name):
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT university_or_company FROM outreach WHERE user_id=? AND name LIKE ? AND university_or_company != '' ORDER BY date_sent DESC LIMIT 1",
+        (user_id, f"%{name}%"),
+    ).fetchone()
+    conn.close()
+    return row[0] if row else ""
 
 
 def update_outreach_status_by_name(user_id, name, status):
